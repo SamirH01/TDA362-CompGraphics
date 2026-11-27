@@ -38,7 +38,23 @@ WiSample Diffuse::sample_wi(const vec3& wo, const vec3& n) const
 
 vec3 MicrofacetBRDF::f(const vec3& wi, const vec3& wo, const vec3& n) const
 {
-	return vec3(0.0f);
+	float n_wi = dot(n, wi);
+	float n_wo = dot(n, wo);
+	// Wrong side of the surface: no reflection. This also guarantees that
+	// every division and normalize below is safe.
+	if(n_wi <= 0.0f || n_wo <= 0.0f)
+		return vec3(0.0f);
+
+	vec3 wh = normalize(wi + wo);
+	float n_wh = dot(n, wh);
+	float wo_wh = dot(wo, wh);
+
+	// D: fraction of microfacets whose normal is wh.
+	float D = (shininess + 2.0f) / (2.0f * M_PI) * pow(n_wh, shininess);
+	// G: facets shadowing/masking each other (<= 1).
+	float G = min(1.0f, min(2.0f * n_wh * n_wo / wo_wh, 2.0f * n_wh * n_wi / wo_wh));
+
+	return vec3(D * G / (4.0f * n_wo * n_wi));
 }
 
 WiSample MicrofacetBRDF::sample_wi(const vec3& wo, const vec3& n) const
@@ -52,13 +68,23 @@ WiSample MicrofacetBRDF::sample_wi(const vec3& wo, const vec3& n) const
 
 float BSDF::fresnel(const vec3& wi, const vec3& wo) const
 {
-	return 0.0f;
+	vec3 wh = normalize(wi + wo);
+	
+	float angle = dot(wh, wi);
+	return R0 + (1.0f - R0) * pow(1.0f - angle, 5.0f);
 }
 
 
 vec3 DielectricBSDF::f(const vec3& wi, const vec3& wo, const vec3& n) const
 {
-	return vec3(0);
+	// Light can't arrive from, or leave toward, below this opaque surface.
+	if(dot(n, wi) <= 0.0f || dot(n, wo) <= 0.0f)
+		return vec3(0.0f);
+
+	float F = fresnel(wi, wo);
+	vec3 reflected = reflective_material->f(wi, wo, n);
+	vec3 transmitted = transmissive_material->f(wi, wo, n);
+	return F * reflected + (1.0f - F) * transmitted;
 }
 
 WiSample DielectricBSDF::sample_wi(const vec3& wo, const vec3& n) const

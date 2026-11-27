@@ -83,7 +83,10 @@ vec3 Li(Ray& primary_ray)
 	///////////////////////////////////////////////////////////////////
 
 	Diffuse diffuse(hit.material->m_color);
-	BTDF& mat = diffuse;
+	MicrofacetBRDF microfacet(hit.material->m_shininess);
+	DielectricBSDF dielectric(&microfacet, &diffuse, hit.material->m_fresnel);
+	BSDF& mat = dielectric;
+
 	///////////////////////////////////////////////////////////////////
 	// Calculate Direct Illumination from light.
 	///////////////////////////////////////////////////////////////////
@@ -92,7 +95,17 @@ vec3 Li(Ray& primary_ray)
 		const float falloff_factor = 1.0f / (distance_to_light * distance_to_light);
 		vec3 Li = point_light.intensity_multiplier * point_light.color * falloff_factor;
 		vec3 wi = normalize(point_light.position - hit.position);
-		L = mat.f(wi, hit.wo, hit.shading_normal) * Li * std::max(0.0f, dot(wi, hit.shading_normal));
+
+		// Shadow ray: start slightly above the surface (avoids hitting the surface
+		// itself due to float error), aim at the light, and only search up to the light.
+		Ray shadow_ray(hit.position + EPSILON * hit.geometry_normal, wi, 0.0f, distance_to_light);
+
+		// Only add the light's contribution if nothing blocks the path to it (V = 1).
+		if(!occluded(shadow_ray))
+		{
+			L = mat.f(wi, hit.wo, hit.shading_normal) * Li * std::max(0.0f, dot(wi, hit.shading_normal));
+		}
+	
 	}
 	// Return the final outgoing radiance for the primary ray
 	return L;
@@ -133,8 +146,8 @@ void tracePaths(const glm::mat4& V, const glm::mat4& P)
 			primaryRay.o = camera_pos;
 			// Create a ray that starts in the camera position and points toward
 			// the current pixel on a virtual screen.
-			vec2 screenCoord = vec2(float(x) / float(rendered_image.width),
-			                        float(y) / float(rendered_image.height));
+			vec2 screenCoord = vec2((float(x) + randf())/ float(rendered_image.width),
+			                        (float(y) + randf())/ float(rendered_image.height));
 			// Calculate direction
 			vec4 viewCoord = vec4(screenCoord.x * 2.0f - 1.0f, screenCoord.y * 2.0f - 1.0f, 1.0f, 1.0f);
 			vec3 p = homogenize(inverse(P * V) * viewCoord);
