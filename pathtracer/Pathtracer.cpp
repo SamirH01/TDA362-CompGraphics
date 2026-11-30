@@ -72,7 +72,7 @@ vec3 Li(Ray& primary_ray)
 	vec3 L = vec3(0.0f);
 	vec3 path_throughput = vec3(1.0);
 	Ray current_ray = primary_ray;
-
+	for(int bounces = 0; bounces < settings.max_bounces; bounces++){
 	///////////////////////////////////////////////////////////////////
 	// Get the intersection information from the ray
 	///////////////////////////////////////////////////////////////////
@@ -85,7 +85,12 @@ vec3 Li(Ray& primary_ray)
 	Diffuse diffuse(hit.material->m_color);
 	MicrofacetBRDF microfacet(hit.material->m_shininess);
 	DielectricBSDF dielectric(&microfacet, &diffuse, hit.material->m_fresnel);
-	BSDF& mat = dielectric;
+	MetalBSDF metal(&microfacet, hit.material->m_color, hit.material->m_fresnel);
+	BSDFLinearBlend metal_blend(hit.material->m_metalness, &metal, &dielectric);
+	//BTDF& mat = diffuse;
+	BSDF& mat = metal_blend;
+	//BSDF& mat = dielectric;
+
 
 	///////////////////////////////////////////////////////////////////
 	// Calculate Direct Illumination from light.
@@ -103,11 +108,38 @@ vec3 Li(Ray& primary_ray)
 		// Only add the light's contribution if nothing blocks the path to it (V = 1).
 		if(!occluded(shadow_ray))
 		{
-			L = mat.f(wi, hit.wo, hit.shading_normal) * Li * std::max(0.0f, dot(wi, hit.shading_normal));
+			L+= path_throughput * mat.f(wi, hit.wo, hit.shading_normal) * Li * std::max(0.0f, dot(wi, hit.shading_normal));
 		}
 	
 	}
-	// Return the final outgoing radiance for the primary ray
+	// Add emitted radiance from intersection
+	L += path_throughput * hit.material->m_emission;
+
+	// Sample a random incoming direction 
+	WiSample r = mat.sample_wi(hit.wo, hit.shading_normal);
+
+	if(r.pdf < EPSILON){
+			return L;
+	}
+
+		float cosine_term = abs(dot(r.wi, hit.shading_normal));
+
+		// Monte Carlo weight of this bounce: f * cos / pdf
+		path_throughput = path_throughput * (r.f * cosine_term) / r.pdf;
+
+		// Nothing more can reach the camera along this path
+		if(path_throughput == vec3(0.0f)){
+			// Return the final outgoing radiance for the primary ray
+			return L;
+		}
+
+	current_ray = Ray(hit.position + EPSILON * hit.geometry_normal, r.wi);
+
+	if(!intersect(current_ray)){
+			return L + path_throughput * Lenvironment(current_ray.d);
+	}
+}
+
 	return L;
 }
 

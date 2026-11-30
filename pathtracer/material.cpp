@@ -59,9 +59,30 @@ vec3 MicrofacetBRDF::f(const vec3& wi, const vec3& wo, const vec3& n) const
 
 WiSample MicrofacetBRDF::sample_wi(const vec3& wo, const vec3& n) const
 {
-	WiSample r = sampleHemisphereCosine(wo, n);
-	r.f = f(r.wi, wo, n);
+	WiSample r;
+	vec3 tangent = normalize(perpendicular(n));
+	vec3 bitangent = normalize(cross(tangent, n));
+	float phi = 2.0f * M_PI * randf();
+	float cos_theta = pow(randf(), 1.0f / (shininess + 1));
+	float sin_theta = sqrt(max(0.0f, 1.0f - cos_theta * cos_theta));
+	vec3 wh = normalize(sin_theta * cos(phi) * tangent + 
+						sin_theta * sin(phi) * bitangent + 
+						cos_theta * n);
+	
 
+	// A facet facing away from the viewer can't reflect anything toward wo.
+	// Returning pdf = 0 makes Li() end the path (no division by zero below).
+	float wo_wh = dot(wo, wh);
+	if(wo_wh <= 0.0f)
+		return r;
+	
+	// pdf of wh, then converted to a pdf of wi
+	float pdf_wh = (shininess + 1.0f) * pow(dot(n, wh), shininess) / (2.0f * M_PI);
+	r.pdf = pdf_wh / (4.0f * wo_wh);
+	
+	// BRDF value in the chosen direction (0 if wi ended up below the surface)
+	r.wi = reflect(-wo, wh);
+	r.f = f(r.wi, wo, n);
 	return r;
 }
 
@@ -90,35 +111,56 @@ vec3 DielectricBSDF::f(const vec3& wi, const vec3& wo, const vec3& n) const
 WiSample DielectricBSDF::sample_wi(const vec3& wo, const vec3& n) const
 {
 	WiSample r;
-
-	r = sampleHemisphereCosine(wo, n);
-	r.f = f(r.wi, wo, n);
-
+	if(randf() < 0.5f)
+	{
+		// Reflection: sample the microfacet BRDF
+		r = reflective_material->sample_wi(wo, n);
+		r.pdf *= 0.5f;
+		float F = fresnel(r.wi, wo);
+		r.f *= F;
+	}
+	else
+	{
+		// Transmission (diffuse): sample the BTDF
+		r = transmissive_material->sample_wi(wo, n);
+		r.pdf *= 0.5f;
+		float F = fresnel(r.wi, wo);
+		r.f *= (1.0f - F);
+	}
 	return r;
 }
 
 vec3 MetalBSDF::f(const vec3& wi, const vec3& wo, const vec3& n) const
 {
-	return vec3(0);
+	// Same reasoning as the dielectric: nothing from/towards below the surface,
+	// and it keeps normalize(wi + wo) in fresnel() safe.
+	if(dot(n, wi) <= 0.0f || dot(n, wo) <= 0.0f)
+		return vec3(0.0f);
+
+	float F = fresnel(wi, wo);
+	return F * color * reflective_material->f(wi, wo, n);
 }
 
 WiSample MetalBSDF::sample_wi(const vec3& wo, const vec3& n) const
 {
-	WiSample r;
-	r = sampleHemisphereCosine(wo, n);
-	r.f = f(r.wi, wo, n);
+	WiSample r = reflective_material->sample_wi(wo, n);
+	float F = fresnel(r.wi, wo);
+	r.f *= F * color;
 	return r;
 }
 
 
 vec3 BSDFLinearBlend::f(const vec3& wi, const vec3& wo, const vec3& n) const
 {
-	return vec3(0.0);
+	return w * bsdf0->f(wi, wo, n) + (1.0f - w) * bsdf1->f(wi, wo, n);
 }
 
 WiSample BSDFLinearBlend::sample_wi(const vec3& wo, const vec3& n) const
 {
-	return WiSample{};
+	if(randf() < w)
+		return bsdf0->sample_wi(wo, n);
+	else
+		return bsdf1->sample_wi(wo, n);
 }
 
 
@@ -187,6 +229,7 @@ WiSample GlassBTDF::sample_wi(const vec3& wo, const vec3& n) const
 vec3 BTDFLinearBlend::f(const vec3& wi, const vec3& wo, const vec3& n) const
 {
 	return w * btdf0->f(wi, wo, n) + (1.0f - w) * btdf1->f(wi, wo, n);
+	//     metalness × metal       +  (1 − metalness) × dielectric
 }
 
 WiSample BTDFLinearBlend::sample_wi(const vec3& wo, const vec3& n) const
