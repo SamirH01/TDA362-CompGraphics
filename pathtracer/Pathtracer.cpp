@@ -63,6 +63,19 @@ vec3 Lenvironment(const vec3& wi)
 	return environment.multiplier * environment.map.sample(lookup.x, lookup.y);
 }
 
+// Sample a disc point
+vec3 samplePointOnDisc(const DiscLight& light)
+{
+	vec3 n = normalize(light.direction); 
+	vec3 tangent = normalize(perpendicular(n));
+	vec3 bitangent = normalize(cross(tangent, n));
+
+	float r = light.radius * sqrt(randf());
+	float angle =  2 * M_PI * randf();
+
+	return light.position + r * cos(angle) * tangent + r * sin(angle) * bitangent;
+}
+
 ///////////////////////////////////////////////////////////////////////////
 /// Calculate the radiance going from one point (r.hitPosition()) in one
 /// direction (-r.d), through path tracing.
@@ -112,6 +125,37 @@ vec3 Li(Ray& primary_ray)
 		}
 	
 	}
+
+	
+	for (const DiscLight& light : disc_lights){
+
+		vec3 light_normal = normalize(light.direction);
+
+		vec3 point = samplePointOnDisc(light);
+		vec3 vector_to_light = point - hit.position;
+		float distance_to_light = length(vector_to_light);
+		vec3 wi = normalize(vector_to_light);
+
+		float angle_surface = dot(wi, hit.shading_normal);
+		float angle_light = dot(-wi, light_normal);
+
+		//if surface faces away or we see lights backside
+		if (angle_surface <= 0 || angle_light <= 0){
+			continue;
+		}
+
+		// Shadow ray, same as for the point light
+		Ray shadow_ray(hit.position + EPSILON * hit.geometry_normal, wi, 0.0f, distance_to_light);
+		if(occluded(shadow_ray))
+			continue;
+
+		// Monte Carlo estimate: f * Le * cos_s * cos_l * area / d^2
+		float area = M_PI * light.radius * light.radius;
+		vec3 Le = light.intensity_multiplier * light.color / area;  //light radiance
+		L += path_throughput * mat.f(wi, hit.wo, hit.shading_normal) * Le * angle_surface * angle_light * area / (distance_to_light * distance_to_light);
+	}
+		
+
 	// Add emitted radiance from intersection
 	L += path_throughput * hit.material->m_emission;
 
